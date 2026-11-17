@@ -1,7 +1,7 @@
 {
   "name": "CopilotKit Express",
-  "image": "mcr.microsoft.com/devcontainers/typescript-node:1-22-bookworm",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:26-trixie",
   "forwardPorts": [4300],
   "initializeCommand": "find ~/.ssh/ -type f -exec grep -l 'PRIVATE' {} \\; | xargs ssh-add",
-  "postCreateCommand": "yarn install"
+  "postCreateCommand": "corepack enable && pnpm install"
 }

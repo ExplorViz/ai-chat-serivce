@@ -1,12 +1,13 @@
-import {AnthropicAdapter, CopilotServiceAdapter, GoogleGenerativeAIAdapter, OpenAIAdapter} from '@copilotkit/runtime'
-import Anthropic from '@anthropic-ai/sdk'
-import OpenAI from 'openai'
-import {anthropicApiKey, googleApiKey, openaiApiKey} from './env'
+import {BuiltInAgent} from '@copilotkit/runtime/v2'
+import {anthropicApiKey, googleApiKey, maxOutputTokens, openaiApiKey} from './env'
 
 export interface ProviderModel {
+  /** Model id as the provider's API names it, e.g. `gpt-6-luna`. */
   id: string
+  /** Label shown in the frontend model dropdown. */
   name: string
-  serviceAdapter: CopilotServiceAdapter
+  /** CopilotKit agent id that serves this model. */
+  agentId: string
 }
 
 export interface Provider {
@@ -15,62 +16,87 @@ export interface Provider {
   models: ProviderModel[]
 }
 
-const OPENAI_MODELS = ['gpt-5', 'gpt-5-mini', 'gpt-4o', 'gpt-4o-mini'] as const
+interface ModelDefinition {
+  id: string
+  name: string
+}
 
-const GOOGLE_MODELS = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const
+interface ProviderDefinition {
+  id: 'openai' | 'anthropic' | 'google'
+  name: string
+  apiKey: string | undefined
+  models: ModelDefinition[]
+}
 
-const ANTHROPIC_MODELS = ['claude-opus-4-7', 'claude-sonnet-4-5', 'claude-haiku-4-5'] as const
-
-function buildOpenAiProvider(apiKey: string): Provider {
-  const openai = new OpenAI({apiKey})
-  return {
+// Keep each list ordered from most capable to cheapest. The first configured
+// provider's first model is the frontend's default selection.
+const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
+  {
     id: 'openai',
     name: 'OpenAI',
-    models: OPENAI_MODELS.map((model) => ({
-      id: model,
-      name: model,
-      serviceAdapter: new OpenAIAdapter({openai, model}),
-    })),
-  }
-}
-
-function buildGoogleProvider(apiKey: string): Provider {
-  return {
-    id: 'google',
-    name: 'Google',
-    models: GOOGLE_MODELS.map((model) => ({
-      id: model,
-      name: model,
-      serviceAdapter: new GoogleGenerativeAIAdapter({apiKey, model}),
-    })),
-  }
-}
-
-function buildAnthropicProvider(apiKey: string): Provider {
-  const anthropic = new Anthropic({apiKey, baseURL: "https://api.anthropic.com/v1"})
-  return {
+    apiKey: openaiApiKey,
+    models: [
+      {id: 'gpt-6-astra', name: 'GPT-6 Astra'},
+      {id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol'},
+      {id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra'},
+      {id: 'gpt-6-luna', name: 'GPT-6 Luna'},
+    ],
+  },
+  {
     id: 'anthropic',
     name: 'Anthropic',
-    models: ANTHROPIC_MODELS.map((model) => ({
-      id: model,
-      name: model,
-      serviceAdapter: new AnthropicAdapter({anthropic, model}),
-    })),
+    apiKey: anthropicApiKey,
+    models: [
+      {id: 'claude-opus-5-5', name: 'Claude Opus 5.5'},
+      {id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5'},
+      {id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5'},
+    ],
+  },
+  {
+    id: 'google',
+    name: 'Google',
+    apiKey: googleApiKey,
+    models: [
+      {id: 'gemini-4-carbon', name: 'Gemini 4 Carbon'},
+      {id: 'gemini-4-argon', name: 'Gemini 4 Argon'},
+      {id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen'},
+      {id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash'},
+    ],
+  },
+]
+
+/** Agent ids appear in URL paths (`/copilot/agent/<id>/run`), so avoid `/`. */
+export function toAgentId(providerId: string, modelId: string): string {
+  return `${providerId}-${modelId}`
+}
+
+const configuredDefinitions = PROVIDER_DEFINITIONS.filter(
+  (definition): definition is ProviderDefinition & {apiKey: string} => Boolean(definition.apiKey)
+)
+
+export const providers: Provider[] = configuredDefinitions.map(({id, name, models}) => ({
+  id,
+  name,
+  models: models.map((model) => ({...model, agentId: toAgentId(id, model.id)})),
+}))
+
+export const hasAnyProvider = providers.length > 0
+
+/**
+ * One BuiltInAgent per provider/model. The frontend picks the model by naming
+ * the matching agent id, so no per-request runtime or routing headers are
+ * needed.
+ */
+export function createAgents(): Record<string, BuiltInAgent> {
+  const agents: Record<string, BuiltInAgent> = {}
+  for (const {id: providerId, apiKey, models} of configuredDefinitions) {
+    for (const model of models) {
+      agents[toAgentId(providerId, model.id)] = new BuiltInAgent({
+        model: `${providerId}/${model.id}`,
+        apiKey,
+        maxOutputTokens,
+      })
+    }
   }
-}
-
-export const providers: Provider[] = []
-
-if (openaiApiKey) providers.push(buildOpenAiProvider(openaiApiKey))
-if (googleApiKey) providers.push(buildGoogleProvider(googleApiKey))
-if (anthropicApiKey) providers.push(buildAnthropicProvider(anthropicApiKey))
-
-export function findProvider(providerId: string | undefined): Provider | undefined {
-  if (!providerId) return undefined
-  return providers.find((provider) => provider.id === providerId)
-}
-
-export function findModel(providerId: string | undefined, modelId: string | undefined): ProviderModel | undefined {
-  if (!modelId) return undefined
-  return findProvider(providerId)?.models.find((model) => model.id === modelId)
+  return agents
 }
